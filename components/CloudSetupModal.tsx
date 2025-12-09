@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { X, Cloud, Check, AlertCircle } from 'lucide-react';
+import { X, Cloud, Check, AlertCircle, ExternalLink } from 'lucide-react';
 import { CloudConfig } from '../types';
 
 interface CloudSetupModalProps {
@@ -10,14 +10,21 @@ interface CloudSetupModalProps {
 }
 
 const CloudSetupModal: React.FC<CloudSetupModalProps> = ({ isOpen, onClose, onSave, existingConfig }) => {
-  const [configJson, setConfigJson] = useState(existingConfig ? JSON.stringify(existingConfig, null, 2) : '');
+  const [configJson, setConfigJson] = useState(existingConfig && existingConfig.apiKey ? JSON.stringify(existingConfig, null, 2) : '');
   const [error, setError] = useState('');
 
   if (!isOpen) return null;
 
   const handleSave = () => {
     try {
-      const config = JSON.parse(configJson);
+      // Allow user to paste "const firebaseConfig = { ... }" or just "{ ... }"
+      let cleanJson = configJson.trim();
+      const match = cleanJson.match(/{[\s\S]*}/);
+      if (match) {
+          cleanJson = match[0];
+      }
+
+      const config = JSON.parse(cleanJson);
       // Basic validation
       if (!config.apiKey || !config.projectId) {
         throw new Error("Invalid config: Missing apiKey or projectId");
@@ -25,7 +32,7 @@ const CloudSetupModal: React.FC<CloudSetupModalProps> = ({ isOpen, onClose, onSa
       onSave(config);
       onClose();
     } catch (e) {
-      setError("Invalid JSON format. Please copy the full config object from Firebase Console.");
+      setError("Invalid JSON. Please copy the object inside { ... }");
     }
   };
 
@@ -35,7 +42,7 @@ const CloudSetupModal: React.FC<CloudSetupModalProps> = ({ isOpen, onClose, onSa
         <div className="bg-slate-900 px-6 py-4 flex justify-between items-center">
           <div className="flex items-center gap-2 text-white">
             <Cloud className="w-5 h-5 text-blue-400" />
-            <h3 className="font-semibold">Backend Setup</h3>
+            <h3 className="font-semibold">Backend Connection</h3>
           </div>
           <button onClick={onClose} className="text-slate-400 hover:text-white transition-colors">
             <X className="w-5 h-5" />
@@ -43,18 +50,36 @@ const CloudSetupModal: React.FC<CloudSetupModalProps> = ({ isOpen, onClose, onSa
         </div>
         
         <div className="p-6">
-          <p className="text-sm text-slate-600 mb-4">
-            To enable cross-device sharing, you need to connect your own Firebase project.
-            <br/><br/>
-            1. Go to <a href="https://console.firebase.google.com" target="_blank" className="text-blue-600 hover:underline">Firebase Console</a> and create a project.<br/>
-            2. Enable <b>Firestore</b> and <b>Storage</b>.<br/>
-            3. Go to Project Settings &gt; General &gt; Your apps &gt; SDK setup and copy the `firebaseConfig` object.<br/>
-            4. Paste it below.
-          </p>
+          <div className="text-sm text-slate-600 mb-4 space-y-3">
+             <div className="flex items-start gap-3">
+                <span className="bg-slate-100 text-slate-600 font-bold w-6 h-6 rounded-full flex items-center justify-center flex-shrink-0 text-xs">1</span>
+                <p>
+                    Go to <a href="https://console.firebase.google.com" target="_blank" className="text-blue-600 hover:underline inline-flex items-center gap-1">Firebase Console <ExternalLink className="w-3 h-3"/></a> and open your project.
+                </p>
+             </div>
+             <div className="flex items-start gap-3">
+                <span className="bg-slate-100 text-slate-600 font-bold w-6 h-6 rounded-full flex items-center justify-center flex-shrink-0 text-xs">2</span>
+                <p>
+                    Click the <b>Gear Icon</b> (Project Settings) in the top-left sidebar.
+                </p>
+             </div>
+             <div className="flex items-start gap-3">
+                <span className="bg-slate-100 text-slate-600 font-bold w-6 h-6 rounded-full flex items-center justify-center flex-shrink-0 text-xs">3</span>
+                <p>
+                    Scroll down to <b>"Your apps"</b>. Select the <b>&lt;/&gt;</b> (Web) icon.
+                </p>
+             </div>
+             <div className="flex items-start gap-3">
+                <span className="bg-slate-100 text-slate-600 font-bold w-6 h-6 rounded-full flex items-center justify-center flex-shrink-0 text-xs">4</span>
+                <p>
+                    Copy the <code>firebaseConfig</code> object (the code inside the braces <code>{`{ ... }`}</code>) and paste it below.
+                </p>
+             </div>
+          </div>
 
           <textarea
-            className="w-full h-48 bg-slate-50 border border-slate-300 rounded-lg p-3 text-xs font-mono text-slate-700 focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none resize-none"
-            placeholder={'{ "apiKey": "...", "authDomain": "...", ... }'}
+            className="w-full h-40 bg-slate-50 border border-slate-300 rounded-lg p-3 text-xs font-mono text-slate-700 focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none resize-none"
+            placeholder={'{ \n  "apiKey": "AIzaSy...", \n  "authDomain": "...", \n  "projectId": "..." \n}'}
             value={configJson}
             onChange={(e) => {
               setConfigJson(e.target.value);
@@ -81,7 +106,7 @@ const CloudSetupModal: React.FC<CloudSetupModalProps> = ({ isOpen, onClose, onSa
                 className="px-4 py-2 text-sm font-medium bg-blue-600 text-white hover:bg-blue-700 rounded-lg transition-colors flex items-center gap-2"
              >
                 <Check className="w-4 h-4" />
-                Connect
+                Connect Backend
              </button>
           </div>
         </div>

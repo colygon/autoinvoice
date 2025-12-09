@@ -40,4 +40,5 @@ export interface CloudConfig {
   storageBucket: string;
   messagingSenderId: string;
   appId: string;
+  measurementId?: string;
 }

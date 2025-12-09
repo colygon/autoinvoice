@@ -8,7 +8,8 @@ import ReceiptTable from './components/ReceiptTable';
 import InvoiceView from './components/InvoiceView';
 import ImageModal from './components/ImageModal';
 import Toast from './components/Toast';
-import { Loader2, Zap, Trash2, Play, Pause, RefreshCw, Printer, Download, Upload as UploadIcon, CheckCircle2, Cloud, CloudOff, Share2 } from 'lucide-react';
+import CloudSetupModal from './components/CloudSetupModal';
+import { Loader2, Zap, Trash2, Play, Pause, RefreshCw, Printer, Download, Upload as UploadIcon, CheckCircle2, Cloud, CloudOff, Share2, Settings } from 'lucide-react';
 
 // Reduced from 3 to 1 to prevent Rate Limit (429) errors on free tier
 const CONCURRENCY_LIMIT = 1;
@@ -22,6 +23,7 @@ function App() {
   const [toast, setToast] = useState<{ message: string, isVisible: boolean }>({ message: '', isVisible: false });
   const [saveStatus, setSaveStatus] = useState<SaveStatus>('IDLE');
   const [isImporting, setIsImporting] = useState(false);
+  const [isSetupOpen, setIsSetupOpen] = useState(false);
   
   // Track if initial load is done to prevent overwriting DB with empty state
   const [isLoaded, setIsLoaded] = useState(false);
@@ -29,6 +31,21 @@ function App() {
 
   // Generate a signature based on metadata to detect exact file duplicates
   const getFileSignature = (file: File) => `${file.name}-${file.size}-${file.lastModified}`;
+
+  // Helper to sanitize date string to YYYY-MM-DD or empty
+  const sanitizeDate = (dateStr: string | undefined): string => {
+    if (!dateStr) return '';
+    const dateRegex = /^\d{4}-\d{2}-\d{2}$/;
+    return dateRegex.test(dateStr) ? dateStr : '';
+  };
+
+  // Helper to clean receipts data (sanitize dates, etc.)
+  const sanitizeReceipts = (data: ReceiptData[]): ReceiptData[] => {
+    return data.map(r => ({
+        ...r,
+        date: sanitizeDate(r.date)
+    }));
+  };
 
   // Helper to create initial receipt objects
   const createReceiptsFromFiles = (files: File[]): ReceiptData[] => {
@@ -79,15 +96,16 @@ function App() {
          setIsImporting(true);
          try {
              const data = await firebaseService.loadSession(cloudId);
-             setReceipts(data);
+             setReceipts(sanitizeReceipts(data));
              setSaveStatus('CLOUD_SAVED');
              setToast({ message: 'Session loaded!', isVisible: true });
          } catch (e: any) {
              console.error("Cloud load failed", e);
              if (e.message === 'FIREBASE_CONFIG_MISSING') {
                 setToast({ message: 'Backend config missing.', isVisible: true });
+                setIsSetupOpen(true); // Open setup if they tried to load a cloud link but have no config
              } else {
-                setToast({ message: 'Failed to load from cloud.', isVisible: true });
+                setToast({ message: e.message || 'Failed to load from cloud.', isVisible: true });
              }
          } finally {
              setIsImporting(false);
@@ -102,7 +120,7 @@ function App() {
           const session = await storageService.loadSession(hash);
           if (session) {
             setInvoiceId(session.id);
-            setReceipts(session.receipts);
+            setReceipts(sanitizeReceipts(session.receipts));
             setSaveStatus('SAVED');
             setToast({ message: 'Loaded from local database.', isVisible: true });
           } else {
@@ -152,15 +170,16 @@ function App() {
              }
           } catch (e) {
              console.warn("Cloud auto-save failed", e);
-             setSaveStatus('SAVED'); // Revert to local saved status
+             // Don't show toast for auto-save errors to avoid spamming, but reset status
+             setSaveStatus('ERROR'); 
           }
       } else {
           setSaveStatus('SAVED');
       }
     };
 
-    // Debounce save by 2.5 seconds to avoid excessive network requests while typing
-    const timeoutId = setTimeout(syncData, 2500);
+    // Debounce save by 1 second (faster response)
+    const timeoutId = setTimeout(syncData, 1000);
     return () => clearTimeout(timeoutId);
   }, [receipts, invoiceId, isLoaded]);
 
@@ -187,22 +206,28 @@ function App() {
   };
 
   const handleShare = async () => {
-    setToast({ message: 'Syncing to cloud...', isVisible: true });
+    // 1. Check if configured
+    if (!firebaseService.isConfigured()) {
+        setIsSetupOpen(true);
+        return;
+    }
+
+    setToast({ message: 'Syncing...', isVisible: true });
     setSaveStatus('CLOUD_SAVING');
     
     try {
-        // 1. Force a save to ensure cloud has latest data
+        // 2. Force a save
         await firebaseService.saveSession(invoiceId, receipts);
         setSaveStatus('CLOUD_SAVED');
         
-        // 2. Construct URL
+        // 3. Construct URL
         const baseUrl = window.location.href.split('#')[0];
         const shareUrl = `${baseUrl}#cloud:${invoiceId}`;
         
-        // 3. Update Browser URL
+        // 4. Update Browser URL
         updateUrlHash(`cloud:${invoiceId}`);
 
-        // 4. Copy to Clipboard
+        // 5. Copy to Clipboard
         try {
             await navigator.clipboard.writeText(shareUrl);
             setToast({ message: 'Copied to clipboard!', isVisible: true });
@@ -215,23 +240,19 @@ function App() {
     } catch (e: any) {
         console.error("Share failed", e);
         setSaveStatus('ERROR');
-        
         if (e.message === 'FIREBASE_CONFIG_MISSING') {
-             alert(
-                 "Backend Not Configured.\n\n" +
-                 "To enable sharing, please set the following environment variables in your deployment:\n\n" +
-                 "FIREBASE_API_KEY\n" +
-                 "FIREBASE_PROJECT_ID\n" +
-                 "FIREBASE_AUTH_DOMAIN\n" +
-                 "FIREBASE_STORAGE_BUCKET\n" +
-                 "FIREBASE_MESSAGING_SENDER_ID\n" +
-                 "FIREBASE_APP_ID"
-             );
-             setToast({ message: 'Environment variables missing.', isVisible: true });
+            setIsSetupOpen(true);
+            setToast({ message: 'Backend config needed.', isVisible: true });
         } else {
-             setToast({ message: 'Cloud sync failed. Check console.', isVisible: true });
+            // Display specific error message from service
+            setToast({ message: e.message || 'Sync failed. Check config.', isVisible: true });
         }
     }
+  };
+
+  const handleSetupSave = (config: CloudConfig) => {
+    firebaseService.setConfig(config);
+    setToast({ message: 'Backend connected!', isVisible: true });
   };
 
   const handleImportSession = async (file: File) => {
@@ -240,7 +261,7 @@ function App() {
     try {
       const text = await file.text();
       const importedReceipts = await storageService.importSessionFromJson(text);
-      setReceipts(importedReceipts);
+      setReceipts(sanitizeReceipts(importedReceipts));
       setToast({ message: 'Loaded successfully!', isVisible: true });
     } catch (error) {
       console.error("Import failed", error);
@@ -340,7 +361,9 @@ function App() {
               if (r.id === receipt.id) {
                 const total = typeof data.total === 'number' ? data.total : parseFloat(data.total) || 0;
                 const merchant = data.merchant || 'Unknown';
-                const date = data.date || '';
+                
+                // Validate date format YYYY-MM-DD
+                const date = sanitizeDate(data.date);
                 
                 const isLogicalDuplicate = prev.some(existing => 
                   existing.id !== receipt.id &&
@@ -619,6 +642,13 @@ function App() {
         message={toast.message} 
         isVisible={toast.isVisible} 
         onClose={() => setToast(prev => ({ ...prev, isVisible: false }))} 
+      />
+      
+      <CloudSetupModal
+        isOpen={isSetupOpen}
+        onClose={() => setIsSetupOpen(false)}
+        onSave={handleSetupSave}
+        existingConfig={firebaseService.getConfig()}
       />
     </div>
   );

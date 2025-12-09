@@ -52,7 +52,7 @@ export const extractReceiptData = async (file: File) => {
     type: Type.OBJECT,
     properties: {
       merchant: { type: Type.STRING, description: "Name of the merchant or business" },
-      date: { type: Type.STRING, description: "Date of transaction in YYYY-MM-DD format" },
+      date: { type: Type.STRING, description: "Date of transaction. CRITICAL: Use strictly 'YYYY-MM-DD' format (e.g. 2024-03-25). Do NOT use ISO format with time. Do NOT use words like 'Friday'. If date is unknown or cannot be parsed to YYYY-MM-DD, return an empty string." },
       total: { type: Type.NUMBER, description: "Total amount paid" },
       currency: { type: Type.STRING, description: "Currency code (e.g., USD, EUR, GBP)" },
       category: { type: Type.STRING, description: "Category of the expense (e.g., Food, Transport, Office Supplies)" },
@@ -73,7 +73,7 @@ export const extractReceiptData = async (file: File) => {
             },
           },
           {
-            text: "Extract the merchant name, date, total amount, currency, and a likely category from this receipt. If the total is ambiguous, choose the largest final amount. Return in JSON format.",
+            text: "Extract the merchant name, date, total amount, currency, and a likely category from this receipt. CRITICAL: The date MUST be in 'YYYY-MM-DD' format. If the total is ambiguous, choose the largest final amount. Return in JSON format.",
           },
         ],
       },
