@@ -1,0 +1,5 @@
+{
+  "name": "AutoInvoice AI",
+  "description": "Bulk process receipts into a consolidated invoice using Gemini Vision. Drag, drop, and convert images to structured financial data instantly.",
+  "requestFramePermissions": []
+}
