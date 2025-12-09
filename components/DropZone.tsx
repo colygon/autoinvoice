@@ -1,12 +1,11 @@
 import React, { useRef, useState } from 'react';
-import { Upload, FileText, AlertCircle } from 'lucide-react';
+import { Upload, FileJson } from 'lucide-react';
 
 interface DropZoneProps {
   onFilesSelected: (files: File[]) => void;
-  isProcessing: boolean;
 }
 
-const DropZone: React.FC<DropZoneProps> = ({ onFilesSelected, isProcessing }) => {
+const DropZone: React.FC<DropZoneProps> = ({ onFilesSelected }) => {
   const [isDragging, setIsDragging] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -23,10 +22,12 @@ const DropZone: React.FC<DropZoneProps> = ({ onFilesSelected, isProcessing }) =>
   const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     setIsDragging(false);
-    if (isProcessing) return;
 
     const files = Array.from(e.dataTransfer.files).filter((file: File) => 
-      file.type.startsWith('image/') || file.type === 'application/pdf'
+      file.type.startsWith('image/') || 
+      file.type === 'application/pdf' ||
+      file.type === 'application/json' ||
+      file.name.endsWith('.json')
     );
     if (files.length > 0) {
       onFilesSelected(files);
@@ -34,7 +35,7 @@ const DropZone: React.FC<DropZoneProps> = ({ onFilesSelected, isProcessing }) =>
   };
 
   const handleClick = () => {
-    if (!isProcessing && fileInputRef.current) {
+    if (fileInputRef.current) {
       fileInputRef.current.click();
     }
   };
@@ -42,7 +43,10 @@ const DropZone: React.FC<DropZoneProps> = ({ onFilesSelected, isProcessing }) =>
   const handleFileInput = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files.length > 0) {
       const files = Array.from(e.target.files).filter((file: File) => 
-        file.type.startsWith('image/') || file.type === 'application/pdf'
+        file.type.startsWith('image/') || 
+        file.type === 'application/pdf' ||
+        file.type === 'application/json' ||
+        file.name.endsWith('.json')
       );
       onFilesSelected(files);
     }
@@ -64,7 +68,6 @@ const DropZone: React.FC<DropZoneProps> = ({ onFilesSelected, isProcessing }) =>
           ? 'border-blue-500 bg-blue-50/50 scale-[1.01]' 
           : 'border-slate-300 hover:border-blue-400 hover:bg-slate-50'
         }
-        ${isProcessing ? 'opacity-50 cursor-not-allowed pointer-events-none' : ''}
       `}
     >
       <input
@@ -73,7 +76,7 @@ const DropZone: React.FC<DropZoneProps> = ({ onFilesSelected, isProcessing }) =>
         onChange={handleFileInput}
         className="hidden"
         multiple
-        accept="image/*,application/pdf"
+        accept="image/*,application/pdf,application/json"
       />
       
       <div className="flex flex-col items-center justify-center text-center space-y-4">
@@ -81,7 +84,7 @@ const DropZone: React.FC<DropZoneProps> = ({ onFilesSelected, isProcessing }) =>
           p-4 rounded-full transition-colors duration-300
           ${isDragging ? 'bg-blue-100 text-blue-600' : 'bg-slate-100 text-slate-400 group-hover:bg-blue-50 group-hover:text-blue-500'}
         `}>
-          <Upload className="w-8 h-8" />
+          {isDragging ? <FileJson className="w-8 h-8" /> : <Upload className="w-8 h-8" />}
         </div>
         
         <div className="space-y-1">
@@ -89,9 +92,9 @@ const DropZone: React.FC<DropZoneProps> = ({ onFilesSelected, isProcessing }) =>
             Upload Receipts
           </h3>
           <p className="text-sm text-slate-500 max-w-sm mx-auto">
-            Drag & drop or click to select multiple receipt files. 
+            Drag & drop receipts or a saved <b>.json</b>.
             <br/>
-            <span className="text-xs text-slate-400">Supports JPG, PNG, PDF (Batch processing supported)</span>
+            <span className="text-xs text-slate-400">Supports JPG, PNG, PDF & JSON</span>
           </p>
         </div>
       </div>

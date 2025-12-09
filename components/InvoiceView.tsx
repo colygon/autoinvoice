@@ -1,6 +1,6 @@
 import React from 'react';
 import { ReceiptData, ProcessingStatus } from '../types';
-import { FileText, Download, Printer } from 'lucide-react';
+import { FileText, Check, Flag } from 'lucide-react';
 
 interface InvoiceViewProps {
   receipts: ReceiptData[];
@@ -30,17 +30,13 @@ const InvoiceView: React.FC<InvoiceViewProps> = ({ receipts }) => {
 
   if (receipts.length === 0) return null;
 
-  const handlePrint = () => {
-    window.print();
-  };
-
   const formatCurrency = (amount: number) => {
     return new Intl.NumberFormat('en-US', { style: 'currency', currency: primaryCurrency }).format(amount);
   }
 
   return (
     <div className="bg-white rounded-xl shadow-lg border border-slate-200 p-8 max-w-2xl mx-auto 
-      print:shadow-none print:border-none print:w-full print:max-w-none print:fixed print:inset-0 print:z-[100] print:h-screen print:overflow-auto"
+      print:shadow-none print:border-none print:w-full print:max-w-none print:mx-0 print:p-0"
     >
       <div className="flex justify-between items-start mb-8 border-b border-slate-100 pb-6">
         <div>
@@ -62,8 +58,8 @@ const InvoiceView: React.FC<InvoiceViewProps> = ({ receipts }) => {
         </div>
       </div>
 
-      {/* Summary Section */}
-      <div className="mb-8 break-inside-avoid">
+      {/* Summary Section - Hidden on screen, visible on print */}
+      <div className="mb-8 break-inside-avoid hidden print:block">
         <h3 className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-4 border-b border-slate-100 pb-2">Category Breakdown</h3>
         <div className="grid grid-cols-2 gap-x-8 gap-y-2">
           {Object.entries(categoryBreakdown).map(([category, amount]) => (
@@ -81,39 +77,37 @@ const InvoiceView: React.FC<InvoiceViewProps> = ({ receipts }) => {
         </div>
       </div>
 
-      {/* Itemized Details (Visible mostly in print or large views) */}
-      <div className="mt-8">
+      {/* Itemized Details - Hidden on screen, visible on print */}
+      <div className="mt-8 hidden print:block">
         <h3 className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-4 border-b border-slate-100 pb-2">Itemized Details</h3>
         <table className="w-full text-sm text-left">
             <thead>
                 <tr className="text-xs text-slate-500 border-b border-slate-200">
+                    <th className="py-2 font-medium w-8"></th>
                     <th className="py-2 font-medium">Date</th>
                     <th className="py-2 font-medium">Merchant</th>
-                    <th className="py-2 font-medium">Category</th>
+                    <th className="py-2 font-medium">Notes</th>
                     <th className="py-2 font-medium text-right">Amount</th>
                 </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
                 {completedReceipts.map((receipt) => (
                     <tr key={receipt.id} className="break-inside-avoid">
-                        <td className="py-2 text-slate-600">{receipt.date || '-'}</td>
-                        <td className="py-2 font-medium text-slate-900">{receipt.merchant}</td>
-                        <td className="py-2 text-slate-600">{receipt.category}</td>
+                        <td className="py-2">
+                           {receipt.reviewStatus === 'APPROVED' && <Check className="w-3 h-3 text-green-500" />}
+                           {receipt.reviewStatus === 'FLAGGED' && <Flag className="w-3 h-3 text-yellow-500 fill-current" />}
+                        </td>
+                        <td className="py-2 text-slate-600 whitespace-nowrap">{receipt.date || '-'}</td>
+                        <td className="py-2 font-medium text-slate-900">
+                            {receipt.merchant}
+                            <div className="text-[10px] text-slate-400 font-normal">{receipt.category}</div>
+                        </td>
+                        <td className="py-2 text-slate-500 text-xs max-w-[150px] truncate">{receipt.notes || '-'}</td>
                         <td className="py-2 text-right font-medium text-slate-900">{formatCurrency(receipt.total)}</td>
                     </tr>
                 ))}
             </tbody>
         </table>
-      </div>
-
-      <div className="flex gap-3 print:hidden mt-8">
-        <button 
-            onClick={handlePrint}
-            className="flex-1 bg-slate-900 text-white px-4 py-2.5 rounded-lg text-sm font-medium hover:bg-slate-800 transition-colors flex items-center justify-center gap-2"
-        >
-            <Printer className="w-4 h-4" />
-            Print / Save as PDF
-        </button>
       </div>
     </div>
   );

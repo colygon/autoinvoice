@@ -1,22 +1,31 @@
-import React, { useState, useEffect, useCallback } from 'react';
-import { ReceiptData, ProcessingStatus } from './types';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { ReceiptData, ProcessingStatus, ReviewStatus, SaveStatus, CloudConfig } from './types';
 import { extractReceiptData } from './services/geminiService';
+import { storageService } from './services/storageService';
+import { firebaseService } from './services/firebaseService';
 import DropZone from './components/DropZone';
 import ReceiptTable from './components/ReceiptTable';
 import InvoiceView from './components/InvoiceView';
 import ImageModal from './components/ImageModal';
 import Toast from './components/Toast';
-import { Loader2, Zap, Trash2, Play, Pause, RefreshCw } from 'lucide-react';
+import { Loader2, Zap, Trash2, Play, Pause, RefreshCw, Printer, Download, Upload as UploadIcon, CheckCircle2, Cloud, CloudOff, Share2 } from 'lucide-react';
 
 // Reduced from 3 to 1 to prevent Rate Limit (429) errors on free tier
 const CONCURRENCY_LIMIT = 1;
 
 function App() {
+  const [invoiceId, setInvoiceId] = useState<string>('');
   const [receipts, setReceipts] = useState<ReceiptData[]>([]);
   const [isProcessing, setIsProcessing] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [toast, setToast] = useState<{ message: string, isVisible: boolean }>({ message: '', isVisible: false });
+  const [saveStatus, setSaveStatus] = useState<SaveStatus>('IDLE');
+  const [isImporting, setIsImporting] = useState(false);
+  
+  // Track if initial load is done to prevent overwriting DB with empty state
+  const [isLoaded, setIsLoaded] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Generate a signature based on metadata to detect exact file duplicates
   const getFileSignature = (file: File) => `${file.name}-${file.size}-${file.lastModified}`;
@@ -33,10 +42,223 @@ function App() {
       currency: '',
       category: '',
       status: ProcessingStatus.PENDING,
+      notes: '',
+      reviewStatus: 'UNREVIEWED',
     }));
   };
 
+  // Safe wrapper for URL updates
+  const updateUrlHash = (hash: string) => {
+    try {
+      // In some environments (like blob URLs), replaceState might fail or be restricted
+      if (window.location.protocol !== 'blob:') {
+         window.history.replaceState(null, '', `#${hash}`);
+      }
+    } catch (e) {
+      // Ignore security errors in sandboxed environments
+      console.warn("Could not update URL history:", e);
+    }
+  };
+
+  // --- Persistence Logic ---
+
+  // 1. Initialize Session (Load or Create) and Backend
+  useEffect(() => {
+    // Attempt to init firebase immediately
+    firebaseService.initialize();
+
+    const initSession = async () => {
+      const hash = window.location.hash.substring(1); // Remove '#'
+      
+      // Check for Cloud ID
+      if (hash.startsWith('cloud:')) {
+         const cloudId = hash.replace('cloud:', '');
+         
+         setInvoiceId(cloudId);
+         setToast({ message: 'Loading...', isVisible: true });
+         setIsImporting(true);
+         try {
+             const data = await firebaseService.loadSession(cloudId);
+             setReceipts(data);
+             setSaveStatus('CLOUD_SAVED');
+             setToast({ message: 'Session loaded!', isVisible: true });
+         } catch (e: any) {
+             console.error("Cloud load failed", e);
+             if (e.message === 'FIREBASE_CONFIG_MISSING') {
+                setToast({ message: 'Backend config missing.', isVisible: true });
+             } else {
+                setToast({ message: 'Failed to load from cloud.', isVisible: true });
+             }
+         } finally {
+             setIsImporting(false);
+         }
+         setIsLoaded(true);
+         return;
+      }
+
+      // Fallback to Local DB
+      if (hash) {
+        try {
+          const session = await storageService.loadSession(hash);
+          if (session) {
+            setInvoiceId(session.id);
+            setReceipts(session.receipts);
+            setSaveStatus('SAVED');
+            setToast({ message: 'Loaded from local database.', isVisible: true });
+          } else {
+             setToast({ message: 'Not found. Starting new workspace.', isVisible: true });
+             const newId = storageService.generateId();
+             setInvoiceId(newId);
+             updateUrlHash(newId);
+          }
+        } catch (err) {
+          console.error("Failed to load session", err);
+          setToast({ message: 'Error loading data.', isVisible: true });
+        }
+      } else {
+        const newId = storageService.generateId();
+        setInvoiceId(newId);
+        updateUrlHash(newId);
+      }
+      setIsLoaded(true);
+    };
+
+    initSession();
+  }, []);
+
+  // 2. Continuous Auto-Save (Local + Cloud)
+  useEffect(() => {
+    if (!isLoaded || !invoiceId) return;
+
+    const syncData = async () => {
+      setSaveStatus('SAVING');
+      
+      // A. Save to Local IndexedDB (Fast, always works)
+      try {
+        await storageService.saveSession(invoiceId, receipts);
+      } catch (err) {
+        console.error("Failed to save local", err);
+      }
+
+      // B. Save to Firebase Cloud (If configured)
+      if (firebaseService.isConfigured()) {
+          try {
+             await firebaseService.saveSession(invoiceId, receipts);
+             setSaveStatus('CLOUD_SAVED');
+             
+             // Update URL to be shareable if it isn't already
+             if (!window.location.hash.includes('cloud:')) {
+                 updateUrlHash(`cloud:${invoiceId}`);
+             }
+          } catch (e) {
+             console.warn("Cloud auto-save failed", e);
+             setSaveStatus('SAVED'); // Revert to local saved status
+          }
+      } else {
+          setSaveStatus('SAVED');
+      }
+    };
+
+    // Debounce save by 2.5 seconds to avoid excessive network requests while typing
+    const timeoutId = setTimeout(syncData, 2500);
+    return () => clearTimeout(timeoutId);
+  }, [receipts, invoiceId, isLoaded]);
+
+  // --- End Persistence Logic ---
+
+  const handleExportSession = async () => {
+    try {
+        setToast({ message: 'Preparing download...', isVisible: true });
+        const jsonString = await storageService.exportSessionToJson(receipts);
+        const blob = new Blob([jsonString], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `invoice-${new Date().toISOString().slice(0,10)}.json`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+        setToast({ message: 'Saved.', isVisible: true });
+    } catch (e) {
+        console.error("Export failed", e);
+        setToast({ message: 'Failed to export.', isVisible: true });
+    }
+  };
+
+  const handleShare = async () => {
+    setToast({ message: 'Syncing to cloud...', isVisible: true });
+    setSaveStatus('CLOUD_SAVING');
+    
+    try {
+        // 1. Force a save to ensure cloud has latest data
+        await firebaseService.saveSession(invoiceId, receipts);
+        setSaveStatus('CLOUD_SAVED');
+        
+        // 2. Construct URL
+        const baseUrl = window.location.href.split('#')[0];
+        const shareUrl = `${baseUrl}#cloud:${invoiceId}`;
+        
+        // 3. Update Browser URL
+        updateUrlHash(`cloud:${invoiceId}`);
+
+        // 4. Copy to Clipboard
+        try {
+            await navigator.clipboard.writeText(shareUrl);
+            setToast({ message: 'Copied to clipboard!', isVisible: true });
+        } catch (clipboardError) {
+             console.error("Clipboard failed", clipboardError);
+             prompt("Copy this URL to share:", shareUrl);
+             setToast({ message: 'Ready to share.', isVisible: true });
+        }
+        
+    } catch (e: any) {
+        console.error("Share failed", e);
+        setSaveStatus('ERROR');
+        
+        if (e.message === 'FIREBASE_CONFIG_MISSING') {
+             alert(
+                 "Backend Not Configured.\n\n" +
+                 "To enable sharing, please set the following environment variables in your deployment:\n\n" +
+                 "FIREBASE_API_KEY\n" +
+                 "FIREBASE_PROJECT_ID\n" +
+                 "FIREBASE_AUTH_DOMAIN\n" +
+                 "FIREBASE_STORAGE_BUCKET\n" +
+                 "FIREBASE_MESSAGING_SENDER_ID\n" +
+                 "FIREBASE_APP_ID"
+             );
+             setToast({ message: 'Environment variables missing.', isVisible: true });
+        } else {
+             setToast({ message: 'Cloud sync failed. Check console.', isVisible: true });
+        }
+    }
+  };
+
+  const handleImportSession = async (file: File) => {
+    setIsImporting(true);
+    setToast({ message: 'Importing...', isVisible: true });
+    try {
+      const text = await file.text();
+      const importedReceipts = await storageService.importSessionFromJson(text);
+      setReceipts(importedReceipts);
+      setToast({ message: 'Loaded successfully!', isVisible: true });
+    } catch (error) {
+      console.error("Import failed", error);
+      setToast({ message: 'Failed to import.', isVisible: true });
+    } finally {
+      setIsImporting(false);
+    }
+  };
+
   const handleFilesSelected = (files: File[]) => {
+    const jsonFile = files.find(f => f.name.endsWith('.json') || f.type === 'application/json');
+    if (jsonFile) {
+        if (confirm("Load from file? Current unsaved work will be replaced.")) {
+            handleImportSession(jsonFile);
+        }
+        return;
+    }
+
     const existingSignatures = new Set(receipts.map(r => r.fileSignature));
     const uniqueFiles: File[] = [];
     let duplicatesCount = 0;
@@ -47,13 +269,13 @@ function App() {
         duplicatesCount++;
       } else {
         uniqueFiles.push(file);
-        existingSignatures.add(sig); // Add to local set to handle duplicates within the same upload batch
+        existingSignatures.add(sig); 
       }
     });
 
     if (duplicatesCount > 0) {
       setToast({ 
-        message: `Skipped ${duplicatesCount} duplicate file${duplicatesCount > 1 ? 's' : ''}.`, 
+        message: `Skipped ${duplicatesCount} duplicate${duplicatesCount > 1 ? 's' : ''}.`, 
         isVisible: true 
       });
     }
@@ -61,7 +283,6 @@ function App() {
     if (uniqueFiles.length > 0) {
       const newReceipts = createReceiptsFromFiles(uniqueFiles);
       setReceipts(prev => [...prev, ...newReceipts]);
-      // Auto-resume if adding files
       if (isPaused) setIsPaused(false);
     }
   };
@@ -75,15 +296,6 @@ function App() {
     setIsPaused(false);
   };
 
-  const retrySingle = (id: string) => {
-    setReceipts(prev => prev.map(r => 
-        r.id === id 
-        ? { ...r, status: ProcessingStatus.PENDING, errorMessage: undefined } 
-        : r
-    ));
-    setIsPaused(false);
-  }
-
   // Queue Processing Logic
   useEffect(() => {
     const processQueue = async () => {
@@ -96,7 +308,6 @@ function App() {
       
       if (pendingReceipts.length === 0) {
         if (receipts.some(r => r.status === ProcessingStatus.PROCESSING)) {
-            // Still waiting for some to finish
             return;
         }
         setIsProcessing(false);
@@ -105,28 +316,23 @@ function App() {
 
       setIsProcessing(true);
 
-      // Find how many are currently processing
       const processingCount = receipts.filter(r => r.status === ProcessingStatus.PROCESSING).length;
       const availableSlots = CONCURRENCY_LIMIT - processingCount;
 
       if (availableSlots <= 0) return;
 
-      // Take next batch of pending items
       const nextBatch = pendingReceipts.slice(0, availableSlots);
 
-      // Mark them as processing immediately to prevent duplicate pick-up
       setReceipts(prev => prev.map(r => 
         nextBatch.find(b => b.id === r.id) 
           ? { ...r, status: ProcessingStatus.PROCESSING } 
           : r
       ));
 
-      // Process them
       nextBatch.forEach(async (receipt) => {
         try {
           const data = await extractReceiptData(receipt.originalFile);
           
-          // Artificial delay to respect rate limits (Safe Mode: ~12-15 RPM)
           await new Promise(resolve => setTimeout(resolve, 3000));
 
           setReceipts(prev => {
@@ -136,7 +342,6 @@ function App() {
                 const merchant = data.merchant || 'Unknown';
                 const date = data.date || '';
                 
-                // Check for logical duplicates (same merchant, date, total) in already COMPLETED receipts
                 const isLogicalDuplicate = prev.some(existing => 
                   existing.id !== receipt.id &&
                   existing.status === ProcessingStatus.COMPLETED &&
@@ -163,7 +368,6 @@ function App() {
         } catch (error: any) {
           console.error(`Error processing ${receipt.originalFile.name}:`, error);
           
-          // Even on error, wait a bit before freeing the slot
           await new Promise(resolve => setTimeout(resolve, 3000));
 
           setReceipts(prev => prev.map(r => {
@@ -187,7 +391,7 @@ function App() {
     setReceipts(prev => prev.filter(r => r.id !== id));
   };
 
-  const handleUpdateReceipt = (id: string, field: keyof ReceiptData, value: string | number) => {
+  const handleUpdateReceipt = (id: string, field: keyof ReceiptData, value: any) => {
     setReceipts(prev => prev.map(r => {
       if (r.id === id) {
         return { ...r, [field]: value };
@@ -197,10 +401,15 @@ function App() {
   };
 
   const clearAll = () => {
-    if (window.confirm("Are you sure you want to clear all receipts?")) {
+    if (window.confirm("Are you sure you want to clear all receipts? This cannot be undone.")) {
         setReceipts([]);
         setIsPaused(false);
+        updateUrlHash(storageService.generateId());
     }
+  };
+
+  const handlePrint = () => {
+    window.print();
   };
 
   // Calculate progress
@@ -213,12 +422,41 @@ function App() {
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 font-sans selection:bg-blue-100">
       <header className="bg-white border-b border-slate-200 sticky top-0 z-50 print:hidden">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
-          <div className="flex items-center gap-2">
+        <div className="max-w-[95%] mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
+          <div className="flex items-center gap-3">
             <div className="bg-blue-600 p-2 rounded-lg text-white">
               <Zap className="w-5 h-5" fill="currentColor" />
             </div>
-            <h1 className="text-xl font-bold tracking-tight text-slate-900">AutoInvoice AI</h1>
+            <div>
+              <h1 className="text-xl font-bold tracking-tight text-slate-900 leading-none">AutoInvoice AI</h1>
+              <div className="flex items-center gap-2">
+                 {saveStatus === 'SAVED' && (
+                  <span className="text-[10px] text-green-600 font-medium flex items-center gap-1 mt-1">
+                    <CheckCircle2 className="w-3 h-3" /> Synced (Local)
+                  </span>
+                )}
+                 {saveStatus === 'SAVING' && (
+                  <span className="text-[10px] text-blue-500 font-medium flex items-center gap-1 mt-1">
+                    <Loader2 className="w-3 h-3 animate-spin" /> Saving...
+                  </span>
+                )}
+                 {saveStatus === 'CLOUD_SAVING' && (
+                  <span className="text-[10px] text-purple-500 font-medium flex items-center gap-1 mt-1">
+                    <Loader2 className="w-3 h-3 animate-spin" /> Syncing...
+                  </span>
+                )}
+                {saveStatus === 'CLOUD_SAVED' && (
+                  <span className="text-[10px] text-purple-600 font-medium flex items-center gap-1 mt-1">
+                    <Cloud className="w-3 h-3" /> Synced
+                  </span>
+                )}
+                {saveStatus === 'ERROR' && (
+                  <span className="text-[10px] text-red-500 font-medium flex items-center gap-1 mt-1">
+                    <CloudOff className="w-3 h-3" /> Sync Failed
+                  </span>
+                )}
+              </div>
+            </div>
           </div>
           <div className="flex items-center gap-4">
              {/* Progress Indicator */}
@@ -250,6 +488,7 @@ function App() {
 
              {/* Controls */}
              <div className="flex items-center gap-2 border-l border-slate-200 pl-4">
+                 
                  {errorFiles > 0 && (
                      <button
                         onClick={retryFailed}
@@ -274,21 +513,64 @@ function App() {
                     </button>
                  )}
 
+                 <input 
+                    type="file" 
+                    ref={fileInputRef} 
+                    onChange={(e) => e.target.files?.[0] && handleImportSession(e.target.files[0])}
+                    className="hidden"
+                    accept=".json,application/json"
+                 />
+
+                 <button
+                    onClick={handleShare}
+                    disabled={receipts.length === 0}
+                    className="flex items-center gap-1.5 text-xs font-medium bg-purple-600 text-white hover:bg-purple-700 px-3 py-1.5 rounded-full transition-colors shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                    <Share2 className="w-3 h-3" />
+                    Share
+                </button>
+
+                 <button
+                    onClick={handleExportSession}
+                    disabled={receipts.length === 0}
+                    className="flex items-center gap-1.5 text-xs font-medium bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 px-3 py-1.5 rounded-full transition-colors shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                    <Download className="w-3 h-3" />
+                    Save
+                </button>
+
+                 <button
+                    onClick={() => fileInputRef.current?.click()}
+                    className="flex items-center gap-1.5 text-xs font-medium bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 px-3 py-1.5 rounded-full transition-colors shadow-sm"
+                >
+                    <UploadIcon className="w-3 h-3" />
+                    Open
+                </button>
+
+                 <button
+                    onClick={handlePrint}
+                    disabled={receipts.length === 0}
+                    className="flex items-center gap-1.5 text-xs font-medium bg-slate-900 text-white hover:bg-slate-800 px-3 py-1.5 rounded-full transition-colors shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                    <Printer className="w-3 h-3" />
+                    Print
+                </button>
+                 
                  {receipts.length > 0 && (
-                     <button 
+                    <button 
                         onClick={clearAll}
                         className="p-2 text-slate-400 hover:text-red-500 transition-colors rounded-full hover:bg-red-50"
                         title="Clear All"
                     >
                         <Trash2 className="w-4 h-4" />
-                     </button>
+                    </button>
                  )}
              </div>
           </div>
         </div>
       </header>
 
-      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+      <main className="max-w-[95%] mx-auto px-4 sm:px-6 lg:px-8 py-8">
         
         {/* Input Section */}
         {receipts.length === 0 ? (
@@ -299,44 +581,31 @@ function App() {
                       Upload bulk receipts (70+) and let AI extract the details instantly.
                   </p>
                   <p className="text-sm text-slate-400 mt-2">
-                     Powered by Gemini Flash Lite. Optimized for high-volume processing.
+                     Powered by Gemini Flash Lite.
                   </p>
               </div>
-              <DropZone onFilesSelected={handleFilesSelected} isProcessing={isProcessing} />
+              <DropZone onFilesSelected={handleFilesSelected} />
            </div>
         ) : (
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-8 h-[calc(100vh-8rem)]">
-                {/* Left Column: Table & Dropzone Mini */}
-                <div className="lg:col-span-2 flex flex-col gap-6 h-full print:hidden">
-                    <div className="flex-none">
-                       <DropZone onFilesSelected={handleFilesSelected} isProcessing={isProcessing} />
+            <div className="flex flex-col gap-8 print:block">
+                {/* Top Row: DropZone + Invoice */}
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-8 print:block">
+                    <div className="print:hidden">
+                        <DropZone onFilesSelected={handleFilesSelected} />
                     </div>
-                    
-                    <div className="flex-grow min-h-0">
-                        <ReceiptTable 
-                            receipts={receipts} 
-                            onRemove={handleRemoveReceipt}
-                            onUpdate={handleUpdateReceipt}
-                            onView={(receipt) => setSelectedFile(receipt.originalFile)}
-                        />
+                    <div className="print:w-full">
+                        <InvoiceView receipts={receipts} />
                     </div>
                 </div>
 
-                {/* Right Column: Invoice Preview */}
-                <div className="lg:col-span-1 h-full overflow-y-auto custom-scrollbar pb-10">
-                    <div className="sticky top-0">
-                        <InvoiceView receipts={receipts} />
-                        
-                        <div className="mt-6 bg-blue-50 border border-blue-100 rounded-lg p-4 print:hidden">
-                            <h4 className="text-sm font-semibold text-blue-900 mb-2">Processing Tips</h4>
-                            <ul className="text-xs text-blue-800 space-y-1 list-disc list-inside">
-                                <li>Running in Safe Mode to conserve API quota.</li>
-                                <li>Duplicate files are automatically skipped.</li>
-                                <li>If processing stalls, use the Pause/Resume button.</li>
-                                <li>Click "Retry Failed" if network errors occur.</li>
-                            </ul>
-                        </div>
-                    </div>
+                {/* Bottom Row: Table */}
+                <div className="print:hidden">
+                     <ReceiptTable 
+                        receipts={receipts} 
+                        onRemove={handleRemoveReceipt}
+                        onUpdate={handleUpdateReceipt}
+                        onView={(receipt) => setSelectedFile(receipt.originalFile)}
+                    />
                 </div>
             </div>
         )}

@@ -5,6 +5,10 @@ export enum ProcessingStatus {
   ERROR = 'ERROR',
 }
 
+export type ReviewStatus = 'UNREVIEWED' | 'APPROVED' | 'FLAGGED';
+
+export type SaveStatus = 'SAVED' | 'SAVING' | 'ERROR' | 'IDLE' | 'CLOUD_SAVING' | 'CLOUD_SAVED' | 'CLOUD_ERROR';
+
 export interface ReceiptData {
   id: string;
   originalFile: File;
@@ -17,6 +21,8 @@ export interface ReceiptData {
   status: ProcessingStatus;
   errorMessage?: string;
   isDuplicate?: boolean; // Flag for logical duplicates (same content)
+  notes: string;
+  reviewStatus: ReviewStatus;
 }
 
 export interface InvoiceSummary {
@@ -25,4 +31,13 @@ export interface InvoiceSummary {
   total: number;
   currency: string;
   itemCount: number;
+}
+
+export interface CloudConfig {
+  apiKey: string;
+  authDomain: string;
+  projectId: string;
+  storageBucket: string;
+  messagingSenderId: string;
+  appId: string;
 }
